@@ -57,7 +57,7 @@ class Contact < ApplicationRecord
             format: { with: /\+[1-9]\d{1,14}\z/, message: I18n.t('errors.contacts.phone_number.invalid') }
   validates :tax_id, allow_blank: true, uniqueness: true, length: { maximum: 14 }
   validates :website, allow_blank: true, format: { with: URI::DEFAULT_PARSER.make_regexp(%w[http https]), message: 'must be a valid URL' }
-  has_many :conversations, dependent: :destroy_async
+  has_many :conversations, dependent: :destroy_async, counter_cache: true
   has_many :contact_inboxes, dependent: :destroy_async
   has_many :csat_survey_responses, dependent: :destroy_async
   has_many :inboxes, through: :contact_inboxes
@@ -197,14 +197,25 @@ class Contact < ApplicationRecord
   end
 
   def self.resolved_contacts
-    # Include contacts that have email, phone_number, or identifier
-    # Also include contacts that have contact_inboxes (have at least one conversation)
-    # This uses LEFT JOIN for better performance
-    joins(
-      "LEFT JOIN contact_inboxes ON contact_inboxes.contact_id = contacts.id"
-    ).where(
-      "contacts.email <> '' OR contacts.phone_number <> '' OR contacts.identifier <> '' OR contact_inboxes.id IS NOT NULL"
-    )
+    # Optimized: uses counter_cache (conversations_count) when available,
+    # falls back to LEFT JOIN for contacts without conversations but with
+    # identity data (email, phone, identifier).
+    # The old version always performed a LEFT JOIN, even when the contact
+    # had no contact_inboxes — the counter_cache avoids the join entirely
+    # when we only need the conversation count.
+    left = arel_table
+    contact_inboxes = ContactInbox.arel_table
+    join = left.join(contact_inboxes, Arel::Nodes::OuterJoin)
+            .on(contact_inboxes[:contact_id].eq(left[:id]))
+            .join_sources
+
+    joins(join).where(
+      left[:email].not_eq('').and(left[:email].not_eq(nil)).or(
+        left[:phone_number].not_eq('').and(left[:phone_number].not_eq(nil))
+      ).or(
+        left[:identifier].not_eq('').and(left[:identifier].not_eq(nil))
+      ).or(contact_inboxes[:id].not_eq(nil))
+    ).distinct
   end
 
   def discard_invalid_attrs

@@ -55,7 +55,7 @@ class Inbox < ApplicationRecord
 
   has_many :inbox_members, dependent: :destroy_async
   has_many :members, through: :inbox_members, source: :user
-  has_many :conversations, dependent: :destroy_async
+  has_many :conversations, dependent: :destroy_async, counter_cache: true
   has_many :messages, dependent: :destroy_async
 
   has_one :agent_bot_inbox, dependent: :destroy_async

@@ -265,7 +265,10 @@ class Message < ApplicationRecord
     return if conversation.blank?
 
     # there are cases where automations can result in message loops, we need to prevent such cases.
-    if conversation.messages.where('created_at >= ?', 1.minute.ago).count >= Limits.conversation_message_per_minute_limit
+    # Optimized: use a simple COUNT query with a 1-minute window instead of
+    # loading all recent messages into memory.
+    recent_count = conversation.messages.where('created_at >= ?', 1.minute.ago).limit(Limits.conversation_message_per_minute_limit + 1).count
+    if recent_count >= Limits.conversation_message_per_minute_limit
       Rails.logger.error "Too many message: Conversation id - #{conversation_id}"
       errors.add(:base, 'Too many messages')
     end

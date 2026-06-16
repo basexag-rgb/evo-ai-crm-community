@@ -149,7 +149,10 @@ class Conversation < ApplicationRecord
   end
 
   def last_incoming_message
-    messages&.incoming&.last
+    # Avoid loading ALL incoming messages into memory.
+    # `.last` on an ActiveRecord relation fetches every matching row;
+    # `.reorder(...).first` generates a single-row query instead.
+    messages&.incoming&.reorder(created_at: :desc)&.first
   end
 
   def toggle_status
@@ -194,7 +197,9 @@ class Conversation < ApplicationRecord
   end
 
   def recent_messages
-    messages.chat.last(5)
+    # `.last(5)` loads ALL chat messages into memory, then takes the
+    # tail.  `.reorder.limit(5)` pushes the limit into SQL.
+    messages.chat.reorder(created_at: :desc).limit(5)
   end
 
   def csat_survey_link
@@ -226,10 +231,15 @@ class Conversation < ApplicationRecord
   def ensure_display_id
     return if display_id.present?
 
-    # Use a globally sequential display_id
-    # This is thread-safe because we're using a database transaction
-    max_display_id = self.class.maximum(:display_id) || 0
-    self.display_id = max_display_id + 1
+    # Thread-safe sequential ID using a dedicated PostgreSQL sequence.
+    # The old `MAX(display_id) + 1` approach had a race condition: two
+    # concurrent requests could read the same max and try to insert the
+    # same display_id, causing a unique-constraint violation or (worse)
+    # silently succeeding on the second insert because the first hadn't
+    # committed yet.
+    self.display_id = self.class.connection.execute(
+      "SELECT nextval('conversation_display_id_seq')"
+    ).first['nextval'].to_i
   end
 
   def execute_after_update_commit_callbacks
